@@ -1,0 +1,848 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router";
+import { CheckCircle2, FileText, Plus, Trash2 } from "lucide-react";
+import { ConfettiBurst, type ConfettiOrigin } from "@/components/confetti-burst";
+import { BackLink } from "@/components/back-link";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { JobCard } from "@/features/jobs/job-card";
+import { ApplicationOfferPreview } from "@/features/jobs/application-offer-preview";
+import { usePrototype } from "./store";
+import {
+  currentPerson,
+  publishedJobs,
+  stageLabels,
+  MIN_APPLICATION_ANSWER_LENGTH,
+  type ApplicationCaseStudy,
+} from "./model";
+import { PageTitle, Empty, NotFound, Notice } from "./shell";
+import { CvAttachment } from "./cv-attachment";
+import { MatchScore } from "./match-score";
+import { RecruitingApplication } from "./recruiting-application";
+import { CandidateApplication } from "./candidate-application";
+
+export function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function ApplicationCaseStudyField({
+  label,
+  value,
+  disabled,
+  onChange,
+  onRequestAnonymization,
+  showAnonymizationAction,
+}: {
+  label: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+  onRequestAnonymization: (field: string, selectedText: string) => void;
+  showAnonymizationAction: boolean;
+}) {
+  const textarea = useRef<HTMLTextAreaElement>(null);
+
+  return (
+    <div className="application-case-study-field">
+      <Field label={label}>
+        <Textarea
+          ref={textarea}
+          disabled={disabled}
+          maxLength={4000}
+          value={value}
+          onChange={(event) => onChange(event.currentTarget.value)}
+        />
+      </Field>
+      {showAnonymizationAction && (
+        <div className="application-case-study-mark">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            aria-label={`Oznacz fragment do anonimizacji w polu: ${label}`}
+            onClick={() => {
+              const field = textarea.current;
+              const selectedText =
+                field?.value.slice(field.selectionStart, field.selectionEnd).trim() ?? "";
+              onRequestAnonymization(label, selectedText);
+            }}
+          >
+            Oznacz fragment do anonimizacji
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function emptyApplicationCaseStudy(): ApplicationCaseStudy {
+  return { project: "", role: "", process: "", collaborators: "", outcome: "" };
+}
+
+const anonymizationOptions = [
+  { id: "project-name", label: "Nazwa projektu" },
+  { id: "client-name", label: "Nazwa klienta" },
+  { id: "metrics", label: "Metryki i liczby" },
+  { id: "results", label: "Wyniki projektu" },
+  { id: "product-name", label: "Nazwa produktu lub usługi" },
+  { id: "tools", label: "Narzędzia i technologie" },
+  { id: "process", label: "Sposób działania i procesy" },
+  { id: "team", label: "Nazwiska i role osób w zespole" },
+  { id: "budget", label: "Budżet lub wartość kontraktu" },
+  { id: "dates-location", label: "Daty, harmonogram lub lokalizacja" },
+  { id: "other-examples", label: "Inne przykłady" },
+] as const;
+
+export function PersonPicker() {
+  const { state, run } = usePrototype();
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const next = params.get("next");
+  const audience = params.get("audience");
+  const people =
+    audience === "candidate" || audience === "employer"
+      ? state.people.filter((person) => person.role === audience)
+      : state.people;
+  const safeNext = next && /^\/(?!\/)/.test(next) && !next.startsWith("/auth") ? next : null;
+  return (
+    <section className="prototype-section max-w-4xl">
+      <h1>Wybierz osobę</h1>
+      <p className="mt-4 mb-8 text-muted-foreground">
+        Wybierz profil, z którego chcesz korzystać w prototypie. Hasło nie jest potrzebne.
+      </p>
+      <div className="grid gap-5 sm:grid-cols-2">
+        {people.map((person) => (
+          <article key={person.id} className="prototype-panel">
+            <h2 className="text-xl">{person.name}</h2>
+            <p className="my-4 text-muted-foreground">{person.headline}</p>
+            <Button
+              variant="outline"
+              onClick={() => {
+                run({ type: "select_person", id: person.id });
+                navigate(
+                  person.role === "candidate"
+                    ? (safeNext ?? "/app")
+                    : person.role === "employer"
+                      ? "/app/oferty"
+                      : "/app/case",
+                );
+              }}
+            >
+              Wejdź jako {person.name}
+            </Button>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+export function RequireRole({
+  role,
+  children,
+}: {
+  role?: "candidate" | "employer" | "operator";
+  children: ReactNode;
+}) {
+  const { state } = usePrototype();
+  const person = currentPerson(state);
+  if (!person) return <PersonPicker />;
+  if (role && person.role !== role)
+    return (
+      <Empty>
+        <p className="mb-4">
+          Ten widok jest dostępny dla{" "}
+          {role === "candidate" ? "kandydata" : role === "employer" ? "pracodawcy" : "prowadzącego"}
+          .
+        </p>
+        <Link className={buttonVariants({ variant: "outline" })} to="/auth/sign-in">
+          Zmień osobę
+        </Link>
+      </Empty>
+    );
+  return children;
+}
+export function WorkspaceHome() {
+  const { state } = usePrototype();
+  const person = currentPerson(state)!;
+  if (person.role === "operator") return <Navigate to="/app/case" replace />;
+  const candidate = person.role === "candidate";
+  const applications = state.applications.filter((a) =>
+    candidate ? a.candidateId === person.id : a.companyId === person.companyId,
+  );
+  return (
+    <>
+      <PageTitle>Witaj, {person.name.split(" ")[0]}</PageTitle>
+      <div className="grid gap-5 sm:grid-cols-3">
+        {[
+          ["Aplikacje", applications.length],
+          [
+            candidate ? "Zapisane oferty" : "Twoje oferty",
+            candidate
+              ? state.saved.filter((x) => x.candidateId === person.id).length
+              : state.jobs.filter((x) => x.companyId === person.companyId).length,
+          ],
+          [
+            "W trakcie procesu",
+            applications.filter((x) => !["rejected", "withdrawn", "hired"].includes(x.stage))
+              .length,
+          ],
+        ].map(([label, value]) => (
+          <div className="prototype-panel" key={label}>
+            <p className="text-muted-foreground">{label}</p>
+            <strong className="mt-3 block text-3xl">{value}</strong>
+          </div>
+        ))}
+      </div>
+      <div className="mt-8 flex flex-wrap gap-3">
+        <Link className={buttonVariants()} to={candidate ? "/oferty" : "/app/kandydaci"}>
+          {candidate ? "Przeglądaj oferty" : "Przejrzyj kandydatów"}
+        </Link>
+        <Link
+          className={buttonVariants({ variant: "outline" })}
+          to={candidate ? "/app/profil" : "/app/oferty"}
+        >
+          {candidate ? "Edytuj profil" : "Zarządzaj ofertami"}
+        </Link>
+      </div>
+    </>
+  );
+}
+export function ProfilePage({ preview = false }: { preview?: boolean }) {
+  const { state, run } = usePrototype();
+  const person = currentPerson(state)!;
+  const [message, setMessage] = useState("");
+  function save(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const data = new FormData(e.currentTarget);
+    if (
+      run({
+        type: "profile",
+        value: {
+          name: String(data.get("name")),
+          headline: String(data.get("headline")),
+          bio: String(data.get("bio")),
+          location: String(data.get("location")),
+        },
+      })
+    )
+      setMessage("Profil został zapisany.");
+  }
+  return (
+    <>
+      <PageTitle
+        action={
+          <Link
+            to={preview ? "/app/profil" : "/app/profil/podglad"}
+            className={buttonVariants({ variant: "outline" })}
+          >
+            {preview ? "Edytuj profil" : "Podgląd profilu"}
+          </Link>
+        }
+      >
+        {preview ? person.name : "Twój profil"}
+      </PageTitle>
+      {preview ? (
+        <div className="prototype-panel space-y-4">
+          <h2>{person.headline}</h2>
+          <p>{person.location}</p>
+          <p>{person.bio}</p>
+        </div>
+      ) : (
+        <form onSubmit={save} className="prototype-panel prototype-form">
+          <Field label="Imię i nazwisko">
+            <Input name="name" required maxLength={200} defaultValue={person.name} />
+          </Field>
+          <Field label="Nagłówek zawodowy">
+            <Input name="headline" required maxLength={200} defaultValue={person.headline} />
+          </Field>
+          <Field label="Lokalizacja">
+            <Input name="location" required maxLength={200} defaultValue={person.location} />
+          </Field>
+          <Field label="O mnie">
+            <Textarea name="bio" maxLength={12000} defaultValue={person.bio} />
+          </Field>
+          <Button type="submit">Zapisz profil</Button>
+          {message && <p role="status">{message}</p>}
+        </form>
+      )}
+      <section className="prototype-panel mt-6">
+        <h2 className="mb-4 flex items-center gap-2">
+          <FileText className="size-5" />
+          CV
+        </h2>
+        <CvAttachment candidateId={person.id} fallbackText={person.cv} />
+      </section>
+    </>
+  );
+}
+export function SavedPage() {
+  const { state } = usePrototype();
+  const person = currentPerson(state)!;
+  const jobs = publishedJobs(state).filter((job) =>
+    state.saved.some((x) => x.candidateId === person.id && x.jobId === job.id),
+  );
+  return (
+    <>
+      <PageTitle>Zapisane oferty</PageTitle>
+      {jobs.length ? (
+        jobs.map((job) => <JobCard key={job.id} job={job} saved />)
+      ) : (
+        <Empty>
+          <p className="mb-4">Nie masz jeszcze zapisanych ofert.</p>
+          <Link className={buttonVariants({ variant: "outline" })} to="/oferty">
+            Przeglądaj oferty
+          </Link>
+        </Empty>
+      )}
+    </>
+  );
+}
+export function ApplyPage() {
+  const { slug } = useParams();
+  const { state, run } = usePrototype();
+  const person = currentPerson(state)!;
+  const navigate = useNavigate();
+  const job = publishedJobs(state).find((x) => x.slug === slug);
+  const draft = state.drafts.find((x) => x.jobId === job?.id && x.candidateId === person.id);
+  const notes = draft?.notes ?? "";
+  const generated = draft?.generated ?? "";
+  const [answer, setAnswer] = useState(draft?.answer ?? "");
+  const [caseStudies, setCaseStudies] = useState<ApplicationCaseStudy[]>(() =>
+    draft?.caseStudies?.length ? draft.caseStudies : [emptyApplicationCaseStudy()],
+  );
+  const caseStudyKeyCounter = useRef(0);
+  const [caseStudyKeys, setCaseStudyKeys] = useState(() =>
+    caseStudies.map(() => `case-study-${caseStudyKeyCounter.current++}`),
+  );
+  const [anonymizationOpen, setAnonymizationOpen] = useState(false);
+  const [anonymizationField, setAnonymizationField] = useState("");
+  const [anonymizationFragment, setAnonymizationFragment] = useState("");
+  const [anonymizationSelections, setAnonymizationSelections] = useState<string[]>([]);
+  const [anonymizationScreen, setAnonymizationScreen] = useState<"survey" | "thanks">("survey");
+  const [anonymizationActionsHidden, setAnonymizationActionsHidden] = useState(false);
+  const [otherAnonymizationExamples, setOtherAnonymizationExamples] = useState("");
+  const [consent, setConsent] = useState(false);
+  const [message, setMessage] = useState("");
+  const [attempted, setAttempted] = useState(false);
+  const answerInput = useRef<HTMLTextAreaElement>(null);
+  const sendButton = useRef<HTMLButtonElement>(null);
+  const submittedOnce = useRef(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [confettiOrigin, setConfettiOrigin] = useState<ConfettiOrigin | null>(null);
+  useEffect(() => {
+    if (!submitted) return;
+    const delay = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 900;
+    const timeout = window.setTimeout(() => navigate("/app/aplikacje?wyslano=1"), delay);
+    return () => window.clearTimeout(timeout);
+  }, [submitted, navigate]);
+  const answerLength = answer.trim().length;
+  const answerInvalid = attempted && answerLength < MIN_APPLICATION_ANSWER_LENGTH;
+  const consentInvalid = attempted && !consent;
+  if (!job) return <NotFound />;
+  const existing = state.applications.find(
+    (x) => x.jobId === job.id && x.candidateId === person.id,
+  );
+  if (existing && !submitted)
+    return (
+      <section className="prototype-section">
+        <Notice>Aplikacja na tę ofertę została już wysłana.</Notice>
+        <Link to={`/app/aplikacje/${existing.id}`} className={buttonVariants()}>
+          Zobacz aplikację
+        </Link>
+      </section>
+    );
+  function openAnonymizationSurvey(field: string, selectedText: string) {
+    setAnonymizationScreen("survey");
+    setAnonymizationField(field);
+    setAnonymizationFragment(selectedText);
+    setAnonymizationOpen(true);
+  }
+  function hasAnonymizationResponse() {
+    return anonymizationSelections.length > 0 || otherAnonymizationExamples.trim().length > 0;
+  }
+  function handleAnonymizationOpenChange(open: boolean) {
+    if (open) setAnonymizationScreen("survey");
+    else if (hasAnonymizationResponse()) setAnonymizationActionsHidden(true);
+    setAnonymizationOpen(open);
+  }
+  function completeAnonymizationSurvey() {
+    if (hasAnonymizationResponse()) setAnonymizationActionsHidden(true);
+    setAnonymizationScreen("thanks");
+  }
+  function toggleAnonymizationOption(optionId: string, checked: boolean) {
+    setAnonymizationSelections((current) =>
+      checked
+        ? current.includes(optionId)
+          ? current
+          : [...current, optionId]
+        : current.filter((value) => value !== optionId),
+    );
+    if (optionId === "other-examples" && !checked) setOtherAnonymizationExamples("");
+  }
+  function updateCaseStudy(index: number, field: keyof ApplicationCaseStudy, value: string) {
+    setCaseStudies((current) =>
+      current.map((study, studyIndex) =>
+        studyIndex === index ? { ...study, [field]: value } : study,
+      ),
+    );
+    setConsent(false);
+  }
+  function submittedCaseStudies() {
+    return caseStudies
+      .map((study) => ({
+        project: study.project.trim(),
+        role: study.role.trim(),
+        process: study.process.trim(),
+        collaborators: study.collaborators.trim(),
+        outcome: study.outcome.trim(),
+      }))
+      .filter((study) => Object.values(study).some(Boolean));
+  }
+  function submit(e: FormEvent) {
+    e.preventDefault();
+    if (submittedOnce.current) return;
+    setAttempted(true);
+    if (answerLength < MIN_APPLICATION_ANSWER_LENGTH) {
+      answerInput.current?.focus();
+      return;
+    }
+    if (!consent) {
+      document.getElementById("application-consent")?.focus();
+      return;
+    }
+    if (
+      run({
+        type: "submit",
+        jobId: job!.id,
+        notes,
+        generated,
+        answer,
+        caseStudies: submittedCaseStudies(),
+        consent,
+      })
+    ) {
+      submittedOnce.current = true;
+      setSubmitted(true);
+      if (!window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        const rect = sendButton.current?.getBoundingClientRect();
+        if (rect)
+          setConfettiOrigin({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+      }
+    }
+  }
+  return (
+    <section className="pp-container application-page">
+      <BackLink to={`/oferty/${job.slug}`}>Wróć do oferty</BackLink>
+      <header className="application-header">
+        <h1>Aplikuj na ofertę</h1>
+        <p>Sprawdź ofertę i opowiedz, dlaczego pasujesz do tej roli.</p>
+      </header>
+      <div className="application-layout">
+        <ApplicationOfferPreview job={job} />
+        <form
+          noValidate
+          onSubmit={submit}
+          className="record-sheet application-form"
+          aria-labelledby="application-form-title"
+        >
+          <header className="application-form-intro">
+            <h2 id="application-form-title">Twoja aplikacja</h2>
+            <p>
+              Aplikujesz jako <strong>{person.name}</strong>.
+            </p>
+          </header>
+          <section className="application-form-section" aria-labelledby="application-profile-title">
+            <h3 id="application-profile-title">Twoje dane</h3>
+            <Field label="Imię i nazwisko">
+              <Input value={person.name} readOnly aria-describedby="application-profile-help" />
+            </Field>
+            <p id="application-profile-help" className="application-help">
+              Dane z wybranego profilu zostaną dołączone do aplikacji.
+            </p>
+            <div role="region" aria-label="Twoje CV">
+              <h4 className="application-subheading">CV</h4>
+              <p className="application-help">Do aplikacji dołączymy CV z Twojego profilu.</p>
+              <CvAttachment
+                candidateId={person.id}
+                fallbackText={person.cv}
+                layout="row"
+                contextLabel="CV z Twojego profilu"
+              />
+            </div>
+          </section>
+          <section
+            className="application-form-section application-case-studies"
+            aria-labelledby="application-case-studies-title"
+          >
+            <h3 id="application-case-studies-title">Case studies</h3>
+            <p className="application-help">
+              Opcjonalnie opisz maksymalnie 3 projekty. Zamiast nazwy klienta użyj opisowej nazwy
+              projektu lub wyzwania.
+            </p>
+            {caseStudies.map((study, index) => (
+              <article className="application-case-study" key={caseStudyKeys[index]}>
+                <header className="application-case-study-heading">
+                  <h4>Case study {index + 1}</h4>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={submitted}
+                    aria-label={`Usuń case study ${index + 1}`}
+                    onClick={() => {
+                      setCaseStudies((current) =>
+                        current.filter((_, itemIndex) => itemIndex !== index),
+                      );
+                      setCaseStudyKeys((current) =>
+                        current.filter((_, itemIndex) => itemIndex !== index),
+                      );
+                      setConsent(false);
+                    }}
+                  >
+                    <Trash2 aria-hidden="true" />
+                    Usuń
+                  </Button>
+                </header>
+                <ApplicationCaseStudyField
+                  label="Nazwa projektu i potrzeba"
+                  value={study.project}
+                  disabled={submitted}
+                  onChange={(value) => updateCaseStudy(index, "project", value)}
+                  onRequestAnonymization={openAnonymizationSurvey}
+                  showAnonymizationAction={!anonymizationActionsHidden}
+                />
+                <ApplicationCaseStudyField
+                  label="Twoja rola i wkład"
+                  value={study.role}
+                  disabled={submitted}
+                  onChange={(value) => updateCaseStudy(index, "role", value)}
+                  onRequestAnonymization={openAnonymizationSurvey}
+                  showAnonymizationAction={!anonymizationActionsHidden}
+                />
+                <ApplicationCaseStudyField
+                  label="Przebieg projektu"
+                  value={study.process}
+                  disabled={submitted}
+                  onChange={(value) => updateCaseStudy(index, "process", value)}
+                  onRequestAnonymization={openAnonymizationSurvey}
+                  showAnonymizationAction={!anonymizationActionsHidden}
+                />
+                <ApplicationCaseStudyField
+                  label="Z kim współpracowałeś/aś i jak podzieliliście pracę?"
+                  value={study.collaborators}
+                  disabled={submitted}
+                  onChange={(value) => updateCaseStudy(index, "collaborators", value)}
+                  onRequestAnonymization={openAnonymizationSurvey}
+                  showAnonymizationAction={!anonymizationActionsHidden}
+                />
+                <ApplicationCaseStudyField
+                  label="Wynik, wpływ, sposób pomiaru i czas"
+                  value={study.outcome}
+                  disabled={submitted}
+                  onChange={(value) => updateCaseStudy(index, "outcome", value)}
+                  onRequestAnonymization={openAnonymizationSurvey}
+                  showAnonymizationAction={!anonymizationActionsHidden}
+                />
+              </article>
+            ))}
+            {caseStudies.length < 3 && (
+              <Button
+                type="button"
+                variant="outline"
+                disabled={submitted}
+                onClick={() => {
+                  setCaseStudies((current) => [...current, emptyApplicationCaseStudy()]);
+                  setCaseStudyKeys((current) => [
+                    ...current,
+                    `case-study-${caseStudyKeyCounter.current++}`,
+                  ]);
+                  setConsent(false);
+                }}
+              >
+                <Plus aria-hidden="true" />
+                Dodaj case study
+              </Button>
+            )}
+          </section>
+          <section
+            className="application-form-section application-answer"
+            aria-label="Odpowiedź do aplikacji"
+          >
+            <Field label="Dlaczego pasujesz do tej roli?">
+              <Textarea
+                disabled={submitted}
+                ref={answerInput}
+                required
+                minLength={MIN_APPLICATION_ANSWER_LENGTH}
+                maxLength={12000}
+                aria-invalid={answerInvalid || undefined}
+                aria-describedby="application-answer-help"
+                value={answer}
+                onChange={(e) => {
+                  setAnswer(e.target.value);
+                  setConsent(false);
+                }}
+              />
+            </Field>
+            <p
+              id="application-answer-help"
+              role={answerInvalid ? "alert" : undefined}
+              className={answerInvalid ? "error-message" : "text-sm text-muted-foreground"}
+            >
+              {answerInvalid
+                ? `Odpowiedź jest za krótka. Wpisz co najmniej ${MIN_APPLICATION_ANSWER_LENGTH} znaków (obecnie: ${answerLength}).`
+                : `Minimum ${MIN_APPLICATION_ANSWER_LENGTH} znaków. Obecnie: ${answerLength}.`}
+            </p>
+          </section>
+          <div className="application-form-section application-submit">
+            <label className="application-consent">
+              <Checkbox
+                id="application-consent"
+                disabled={submitted}
+                checked={consent}
+                onCheckedChange={(v) => setConsent(v)}
+                aria-invalid={consentInvalid || undefined}
+                aria-describedby={consentInvalid ? "application-consent-error" : undefined}
+                aria-label="Zatwierdzam treść i przesłanie aplikacji"
+              />
+              <span>
+                Zatwierdzam treść aplikacji (w tym dodane case studies) i przesłanie profilu oraz
+                przykładowego CV pracodawcy.
+              </span>
+            </label>
+            {consentInvalid && (
+              <p id="application-consent-error" className="error-message" role="alert">
+                Zatwierdź treść aplikacji i jej przesłanie pracodawcy.
+              </p>
+            )}
+            <div className="application-actions">
+              <Button
+                ref={sendButton}
+                type="submit"
+                disabled={submitted}
+                className="application-send"
+              >
+                {submitted && <CheckCircle2 aria-hidden="true" />}
+                {submitted ? "Wysłano!" : "Wyślij aplikację"}
+              </Button>
+              <Button
+                type="button"
+                disabled={submitted}
+                variant="outline"
+                onClick={() => {
+                  if (
+                    run({
+                      type: "draft",
+                      jobId: job.id,
+                      notes,
+                      generated,
+                      answer,
+                      caseStudies: submittedCaseStudies(),
+                    })
+                  )
+                    setMessage("Szkic został zapisany.");
+                }}
+              >
+                Zapisz szkic
+              </Button>
+            </div>
+            <p
+              role="status"
+              className={submitted || !message ? "sr-only" : "application-save-status"}
+            >
+              {submitted ? "Wysłano aplikację. Otwieramy listę Twoich aplikacji." : message}
+            </p>
+            <p className="application-help">
+              Prototyp: aplikacja zostaje w tym przeglądarkowym scenariuszu.
+            </p>
+          </div>
+        </form>
+      </div>
+      <Dialog open={anonymizationOpen} onOpenChange={handleAnonymizationOpenChange}>
+        <DialogContent className="application-anonymization-dialog">
+          {anonymizationScreen === "survey" ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>Anonimizacja projektów</DialogTitle>
+                <DialogDescription>
+                  Ta funkcjonalność nie jest jeszcze dostępna, ale pracujemy nad nią.
+                </DialogDescription>
+                <p className="application-anonymization-invitation">
+                  Pomóż nam sprawić, aby była jak najlepsza. Daj znać, co chcesz ukryć, a nasza
+                  anonimizacja będzie bardziej skuteczna.
+                </p>
+              </DialogHeader>
+              <div
+                className="application-anonymization-demo"
+                role="img"
+                aria-label="Przykład: zaznaczony fragment plus 200 milionów GMV zostaje uogólniony do kilkukrotnego wzrostu GMV."
+              >
+                <div className="application-anonymization-demo-step application-anonymization-demo-before">
+                  <span className="application-anonymization-demo-label">Zaznaczony fragment</span>
+                  <p>
+                    Zmiana przyniosła <mark>+200 mln GMV</mark>
+                  </p>
+                </div>
+                <div className="application-anonymization-demo-step application-anonymization-demo-after">
+                  <span className="application-anonymization-demo-label">Po anonimizacji</span>
+                  <p>
+                    Zmiana doprowadziła do <strong>kilkukrotnego wzrostu GMV</strong>.
+                  </p>
+                </div>
+              </div>
+              {anonymizationFragment && (
+                <div className="application-anonymization-context">
+                  <p className="application-anonymization-context-label">
+                    Pole: {anonymizationField}
+                  </p>
+                  <blockquote>{anonymizationFragment}</blockquote>
+                </div>
+              )}
+              <fieldset className="application-anonymization-fieldset">
+                <legend>Co chcesz ukryć w opisie projektu?</legend>
+                <div className="application-anonymization-options">
+                  {anonymizationOptions.map((option) => (
+                    <label className="application-anonymization-option" key={option.id}>
+                      <Checkbox
+                        checked={anonymizationSelections.includes(option.id)}
+                        onCheckedChange={(checked) =>
+                          toggleAnonymizationOption(option.id, checked === true)
+                        }
+                      />
+                      <span>{option.label}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              {anonymizationSelections.includes("other-examples") && (
+                <div className="application-anonymization-other-field">
+                  <Field label="Jakie inne przykłady chcesz ukryć? (opcjonalnie)">
+                    <Textarea
+                      className="application-anonymization-other-textarea"
+                      rows={2}
+                      maxLength={1000}
+                      value={otherAnonymizationExamples}
+                      onChange={(event) => setOtherAnonymizationExamples(event.currentTarget.value)}
+                    />
+                  </Field>
+                </div>
+              )}
+              <DialogFooter>
+                <Button type="button" variant="outline" onClick={completeAnonymizationSurvey}>
+                  Gotowe
+                </Button>
+              </DialogFooter>
+            </>
+          ) : (
+            <>
+              <DialogHeader>
+                <DialogTitle>Dziękujemy za pomoc!</DialogTitle>
+                <DialogDescription>
+                  Od nas trzy pro tipy na czas, kiedy jeszcze pracujemy nad anonimizatorem:
+                </DialogDescription>
+              </DialogHeader>
+              <ul className="application-anonymization-tips">
+                <li>
+                  opisz projekt nawet bez konkretnych nazw czy wyników, dla pracodawców liczy się:
+                  co zrobiłeś, jak myślisz i nad czym pracowałeś;
+                </li>
+                <li>zwróć uwagę na swoją rolę i dokładny jej zakres;</li>
+                <li>
+                  opisz, jakie były wyzwania podczas pracy nad projektem i jak udało ci się z nimi
+                  poradzić.
+                </li>
+              </ul>
+              <DialogFooter>
+                <DialogClose render={<Button variant="outline" />}>Wróć do aplikacji</DialogClose>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+      <ConfettiBurst origin={confettiOrigin} />
+    </section>
+  );
+}
+export function ApplicationsPage({ employer = false }: { employer?: boolean }) {
+  const { state } = usePrototype();
+  const person = currentPerson(state)!;
+  const [query, setQuery] = useState("");
+  const [params] = useSearchParams();
+  const applications = state.applications.filter(
+    (x) =>
+      (employer ? x.companyId === person.companyId : x.candidateId === person.id) &&
+      `${x.candidateName} ${x.jobTitle}`
+        .toLocaleLowerCase("pl")
+        .includes(query.toLocaleLowerCase("pl")),
+  );
+  return (
+    <>
+      <PageTitle>{employer ? "Kandydaci" : "Moje aplikacje"}</PageTitle>
+      {params.has("wyslano") && (
+        <Notice>
+          <CheckCircle2 className="inline size-5" /> Aplikacja została wysłana.
+        </Notice>
+      )}
+      <Field label={employer ? "Szukaj kandydata lub oferty" : "Szukaj oferty"}>
+        <Input value={query} onChange={(e) => setQuery(e.target.value)} />
+      </Field>
+      <div className="mt-6 space-y-4">
+        {applications.length ? (
+          applications.map((a) => (
+            <article className="prototype-panel" key={a.id}>
+              <div className="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                  <Link
+                    className="text-xl font-semibold text-[var(--gui-link)]"
+                    to={`${employer ? "/app/kandydaci" : "/app/aplikacje"}/${a.id}`}
+                  >
+                    {employer ? a.candidateName : a.jobTitle}
+                  </Link>
+                  <p className="my-3 text-muted-foreground">
+                    {employer
+                      ? a.jobTitle
+                      : state.companies.find((x) => x.id === a.companyId)?.name}
+                  </p>
+                  <p>{stageLabels[a.stage]}</p>
+                </div>
+                <MatchScore score={a.score} />
+              </div>
+              {employer && <p className="mt-4 text-muted-foreground">{a.summary}</p>}
+            </article>
+          ))
+        ) : (
+          <Empty>Brak aplikacji spełniających kryteria.</Empty>
+        )}
+      </div>
+    </>
+  );
+}
+export function ApplicationDetail({ employer = false }: { employer?: boolean }) {
+  const { id } = useParams();
+  const { state } = usePrototype();
+  const person = currentPerson(state)!;
+  const application = state.applications.find(
+    (x) =>
+      x.id === id && (employer ? x.companyId === person.companyId : x.candidateId === person.id),
+  );
+  if (!application) return <NotFound />;
+  if (employer) return <RecruitingApplication key={application.id} application={application} />;
+  return <CandidateApplication key={application.id} application={application} />;
+}

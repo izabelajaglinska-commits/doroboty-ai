@@ -1,0 +1,42 @@
+name: Audited snapshot CI
+
+on:
+  pull_request:
+    paths:
+      - "2026-12-03-current-app-source/**"
+      - "netlify.toml"
+      - ".github/workflows/audited-snapshot.yml"
+  push:
+    branches: [main]
+    paths:
+      - "2026-12-03-current-app-source/**"
+      - "netlify.toml"
+      - ".github/workflows/audited-snapshot.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: audited-snapshot-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Audited snapshot quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: 2026-12-03-current-app-source
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: 2026-12-03-current-app-source/.nvmrc
+          cache: npm
+          cache-dependency-path: 2026-12-03-current-app-source/package-lock.json
+      - run: npm ci
+      - run: npm exec playwright install --with-deps chromium
+      - run: ./scripts/verify
+      - run: npm run package:participant -- /tmp/doroboty-participant
